@@ -38,11 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile:
-          - g7615
-          - dualcore
-
-    if: ${{ inputs.build_profile == 'all' || inputs.build_profile == matrix.profile }}
+        profile: ${{ fromJSON(inputs.build_profile == 'all' && '["g7615", "dualcore"]' || format('["{0}"]', inputs.build_profile)) }}
 
     steps:
       - name: Checkout cloud-build repo
