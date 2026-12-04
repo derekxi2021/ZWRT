@@ -7,6 +7,17 @@ say() { echo ">>> $*"; }
 warn() { echo ">>> [警告] $*"; }
 die() { echo ">>> [ERROR] $*" >&2; exit 1; }
 
+# 0. 升级 golang feed 到 immortalwrt/packages master (Go 1.27+)
+# 解决最新版 xray-core (26.11.9+) 要求 go >= 1.27，而 ZWRT 25.12 自带 go 1.26.11 导致编译失败的问题
+say "Upgrading feeds/packages/lang/golang to immortalwrt/packages master (Go 1.27+)..."
+rm -rf /tmp/immortalwrt-go feeds/packages/lang/golang package/feeds/packages/golang*
+git clone --depth=1 --filter=blob:none --sparse https://github.com/immortalwrt/packages.git /tmp/immortalwrt-go
+git -C /tmp/immortalwrt-go sparse-checkout set lang/golang
+cp -a /tmp/immortalwrt-go/lang/golang feeds/packages/lang/golang
+rm -rf /tmp/immortalwrt-go
+./scripts/feeds update -i packages
+./scripts/feeds install -f -a -p packages
+
 # 1. 去遮挡：删除 luci feed 自带的旧 passwall / passwall2
 say "Removing shadowed passwall copies from luci feed..."
 rm -rf feeds/luci/applications/luci-app-passwall2 feeds/luci/applications/luci-app-passwall
