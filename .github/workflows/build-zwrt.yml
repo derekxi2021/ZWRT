@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       build_profile:
-        description: '编译目标：all (同时编 G7615+AES 与 其他双核机型) / g7615 / dualcore'
+        description: '编译目标：all (同时编 zx279132 与 zx279133) / zx279132 (G7615四核+AES) / zx279133 (双核全机型)'
         required: true
         default: 'all'
         type: choice
         options:
           - all
-          - g7615
-          - dualcore
+          - zx279132
+          - zx279133
       ssh_menuconfig:
         description: '开启 tmate SSH 进行交互式 make menuconfig 选配'
         required: true
@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(inputs.build_profile == 'all' && '["g7615", "dualcore"]' || format('["{0}"]', inputs.build_profile)) }}
+        profile: ${{ fromJSON(inputs.build_profile == 'all' && '["zx279132", "zx279133"]' || format('["{0}"]', inputs.build_profile)) }}
 
     steps:
       - name: Checkout cloud-build repo
@@ -143,17 +143,17 @@ jobs:
             fi
           } >> .config
 
-          if [ "${{ matrix.profile }}" = "g7615" ]; then
-            # G7615 V1 (ZX279132)：仅编 G7615 并开启整套 ARMv8 Crypto Extensions
+          if [ "${{ matrix.profile }}" = "zx279132" ]; then
+            # ZX279132 (四核，如 G7615 V1)：仅编 G7615 并开启整套 ARMv8 Crypto Extensions
             G7615_DEV=$(grep -i "define Device/.*g7615" "$MATCH_FILE" | grep -vi "av5" | head -n 1 | sed -E 's/.*define Device\/([^[:space:]]+).*/\1/' || true)
             if [ -z "$G7615_DEV" ]; then
               G7615_DEV=$(grep -i "define Device/.*g7615" "$MATCH_FILE" | head -n 1 | sed -E 's/.*define Device\/([^[:space:]]+).*/\1/')
             fi
-            echo "Selected G7615 device: ${G7615_DEV}"
+            echo "Selected ZX279132 device: ${G7615_DEV}"
             echo "${TARGET_PREFIX}_DEVICE_${G7615_DEV}=y" >> .config
-            cat ../configs/g7615-crypto.config >> .config
+            cat ../configs/zx279132-crypto.config >> .config
           else
-            # 其他双核机型 (ZX279133)：全量编译，保持默认内核加密配置（不强开 ARMv8 CE）
+            # ZX279133 (双核全机型)：全量编译，保持默认内核加密配置（不强开 ARMv8 CE）
             echo "CONFIG_TARGET_MULTI_PROFILE=y" >> .config
             echo "CONFIG_TARGET_ALL_PROFILES=y" >> .config
           fi
@@ -237,7 +237,7 @@ jobs:
           body: |
             - **Upstream**: `fxfall/ZWRT`
             - **Profile**: `${{ inputs.build_profile }}`
-              - `g7615`: 开启整套 ARMv8 Crypto Extensions (AES/SHA CE)
-              - `dualcore`: 保持默认内核加密配置，全量编译双核机型
+              - `zx279132`: 四核机型（G7615 V1），开启整套 ARMv8 Crypto Extensions (AES/SHA CE)
+              - `zx279133`: 双核全机型，保持默认内核加密配置
             - **Apps**: 与 `derekxi2021/ponwrt` 云编译配置对齐（PassWall2 + Xray + Sing-box + Argon + 常用插件）
           files: final-release/*
