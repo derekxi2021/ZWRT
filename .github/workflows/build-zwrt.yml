@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       device:
-        description: '目标机型关键字 (用于自动匹配 target/linux 下的机型配置，或使用自定义 .config)'
+        description: '目标机型 (选 all 一次编译该平台下所有支持的设备，或选单个机型/custom)'
         required: true
-        default: 'g7615'
+        default: 'all'
         type: choice
         options:
+          - all
           - g7615
           - g7615av5
           - f7005mv3
@@ -88,7 +89,27 @@ jobs:
           cd zwrt
 
           DEVICE="${{ inputs.device }}"
-          if [ "$DEVICE" != "custom" ]; then
+          if [ "$DEVICE" = "all" ]; then
+            # 自动定位 ZWRT 目标平台并启用多机型全量编译
+            MATCH_FILE=$(grep -rli "define Device/.*g7615" target/linux/ | head -n 1 || true)
+            if [ -n "$MATCH_FILE" ]; then
+              TARGET_DIR=$(echo "$MATCH_FILE" | cut -d'/' -f3)
+              SUBTARGET=$(basename "$(dirname "$MATCH_FILE")")
+              echo "Building ALL devices for Target=${TARGET_DIR}, Subtarget=${SUBTARGET}"
+
+              sed -i '/^CONFIG_TARGET_/d' .config
+              {
+                echo "CONFIG_TARGET_${TARGET_DIR}=y"
+                if [ "$SUBTARGET" != "image" ] && [ -d "target/linux/${TARGET_DIR}/${SUBTARGET}" ]; then
+                  echo "CONFIG_TARGET_${TARGET_DIR}_${SUBTARGET}=y"
+                fi
+                echo "CONFIG_TARGET_MULTI_PROFILE=y"
+                echo "CONFIG_TARGET_ALL_PROFILES=y"
+              } >> .config
+            else
+              echo "::warning::未在 target/linux 中定位到 ZWRT 目标平台，请开启 ssh_menuconfig 手动选择。"
+            fi
+          elif [ "$DEVICE" != "custom" ]; then
             # 自动从 target/linux 扫描匹配的平台与机型，避免上游目标名变动导致编译失败
             MATCH_FILE=$(grep -rli "define Device/.*${DEVICE}" target/linux/ | head -n 1 || true)
             if [ -n "$MATCH_FILE" ]; then
