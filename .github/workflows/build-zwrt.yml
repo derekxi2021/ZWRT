@@ -1,0 +1,178 @@
+name: Build ZWRT Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '目标机型关键字 (用于自动匹配 target/linux 下的机型配置，或使用自定义 .config)'
+        required: true
+        default: 'g7615'
+        type: choice
+        options:
+          - g7615
+          - g7615av5
+          - f7005mv3
+          - custom
+      enable_passwall2:
+        description: '集成 PassWall2 + Xray (自动拉取 passwall2 feeds)'
+        required: true
+        default: true
+        type: boolean
+      ssh_menuconfig:
+        description: '开启 tmate SSH 进行交互式 make menuconfig 选配'
+        required: true
+        default: false
+        type: boolean
+      upload_release:
+        description: '编译完成后自动发布到 GitHub Releases'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  REPO_URL: https://github.com/fxfall/ZWRT.git
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout cloud-build repo
+        uses: actions/checkout@v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gcc-multilib g++-multilib gettext genisoimage git gperf haveged help2man intltool \
+            libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool llvm lrzsz msmtp ninja-build p7zip p7zip-full \
+            patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync \
+            scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget \
+            xmlto xxd zlib1g-dev zstd
+
+      - name: Clone fxfall/ZWRT
+        run: |
+          git clone --depth=1 "$REPO_URL" zwrt
+          cd zwrt
+          echo "ZWRT_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          echo "ZWRT_BRANCH=$(git rev-parse --abbrev-ref HEAD)" >> "$GITHUB_ENV"
+
+      - name: Run DIY part 1 (feeds)
+        run: |
+          chmod +x scripts/diy-part1.sh
+          cd zwrt
+          ENABLE_PASSWALL2="${{ inputs.enable_passwall2 }}" ../scripts/diy-part1.sh
+
+      - name: Update & install feeds
+        working-directory: zwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Load base config & auto-match target device
+        run: |
+          cp configs/g7615.config zwrt/.config
+          cd zwrt
+
+          DEVICE="${{ inputs.device }}"
+          if [ "$DEVICE" != "custom" ]; then
+            # 自动从 target/linux 扫描匹配的平台与机型，避免上游目标名变动导致编译失败
+            MATCH_FILE=$(grep -rli "define Device/.*${DEVICE}" target/linux/ | head -n 1 || true)
+            if [ -n "$MATCH_FILE" ]; then
+              TARGET_DIR=$(echo "$MATCH_FILE" | cut -d'/' -f3)
+              DEVICE_NAME=$(grep -i "define Device/.*${DEVICE}" "$MATCH_FILE" | head -n 1 | sed -E 's/.*define Device\/([^[:space:]]+).*/\1/')
+              SUBTARGET=$(basename "$(dirname "$MATCH_FILE")")
+              echo "Matched Target=${TARGET_DIR}, Subtarget=${SUBTARGET}, Device=${DEVICE_NAME}"
+
+              # 清理旧的 TARGET 配置并写入匹配项
+              sed -i '/^CONFIG_TARGET_/d' .config
+              {
+                echo "CONFIG_TARGET_${TARGET_DIR}=y"
+                if [ "$SUBTARGET" != "image" ] && [ -d "target/linux/${TARGET_DIR}/${SUBTARGET}" ]; then
+                  echo "CONFIG_TARGET_${TARGET_DIR}_${SUBTARGET}=y"
+                  echo "CONFIG_TARGET_${TARGET_DIR}_${SUBTARGET}_DEVICE_${DEVICE_NAME}=y"
+                else
+                  echo "CONFIG_TARGET_${TARGET_DIR}_DEVICE_${DEVICE_NAME}=y"
+                fi
+              } >> .config
+            else
+              echo "::warning::未在 target/linux 中自动匹配到 ${DEVICE}，请检查 configs/g7615.config 或开启 ssh_menuconfig 手动选择。"
+            fi
+          fi
+
+          if [ "${{ inputs.enable_passwall2 }}" = "true" ]; then
+            cat << 'EOF' >> .config
+          CONFIG_PACKAGE_luci-app-passwall2=y
+          CONFIG_PACKAGE_luci-i18n-passwall2-zh-cn=y
+          CONFIG_PACKAGE_xray-core=y
+          CONFIG_PACKAGE_v2ray-geoip=y
+          CONFIG_PACKAGE_v2ray-geosite=y
+          EOF
+          fi
+
+          make defconfig
+
+      - name: Run DIY part 2 (custom settings)
+        run: |
+          chmod +x scripts/diy-part2.sh
+          cd zwrt
+          ../scripts/diy-part2.sh
+
+      - name: SSH connection for interactive make menuconfig
+        if: ${{ inputs.ssh_menuconfig }}
+        uses: mxschmitt/action-tmate@v3
+        with:
+          limit-access-to-actor: true
+
+      - name: Download source packages
+        working-directory: zwrt
+        run: |
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Compile firmware
+        working-directory: zwrt
+        run: |
+          echo "Using $(nproc) threads to compile ZWRT..."
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Organize output files
+        run: |
+          mkdir -p output
+          find zwrt/bin/targets -type f \( -name "*.itb" -o -name "*.bin" -o -name "*.img*" -o -name "sha256sums" \) -exec cp {} output/ \;
+          cp zwrt/.config output/build.config
+          ls -lh output/
+
+      - name: Upload firmware to Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZWRT-${{ inputs.device }}-${{ env.ZWRT_COMMIT }}
+          path: output/
+          retention-days: 14
+
+      - name: Create GitHub Release
+        if: ${{ inputs.upload_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: zwrt-${{ inputs.device }}-${{ env.ZWRT_COMMIT }}-${{ github.run_number }}
+          name: ZWRT ${{ inputs.device }} (${{ env.ZWRT_COMMIT }})
+          body: |
+            - **Upstream**: `fxfall/ZWRT` (`${{ env.ZWRT_BRANCH }}` @ `${{ env.ZWRT_COMMIT }}`)
+            - **Device**: `${{ inputs.device }}`
+            - **PassWall2 + Xray**: `${{ inputs.enable_passwall2 }}`
+            - **Build Run**: #${{ github.run_number }}
+          files: output/*
