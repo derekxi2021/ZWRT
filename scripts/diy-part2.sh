@@ -30,6 +30,13 @@ if [ -f "$SB_MK" ]; then
   say "sing-box Makefile patched."
 fi
 
+# 3.5 修复 rust [host] 在 GitHub Actions 上因 download-ci-llvm=true 导致的构建失败
+RUST_MK="feeds/packages/lang/rust/Makefile"
+if [ -f "$RUST_MK" ]; then
+  sed -i 's/download-ci-llvm=true/download-ci-llvm=false/g' "$RUST_MK"
+  say "rust Makefile patched (download-ci-llvm=false)."
+fi
+
 # 4. passwall2 dns-in 补丁 (tunnel -> dokodemo-door)
 UTIL_XRAY=$(find feeds/passwall2 -name "util_xray.lua" 2>/dev/null | head -1 || true)
 if [ -n "$UTIL_XRAY" ] && [ -f "$UTIL_XRAY" ]; then
