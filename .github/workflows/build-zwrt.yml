@@ -3,22 +3,15 @@ name: Build ZWRT Firmware
 on:
   workflow_dispatch:
     inputs:
-      device:
-        description: '目标机型 (选 all 一次编译该平台下所有支持的设备，或选单个机型/custom)'
+      build_profile:
+        description: '编译目标：all (同时编 G7615+AES 与 其他双核机型) / g7615 / dualcore'
         required: true
         default: 'all'
         type: choice
         options:
           - all
           - g7615
-          - g7615av5
-          - f7005mv3
-          - custom
-      enable_passwall2:
-        description: '集成 PassWall2 + Xray (自动拉取 passwall2 feeds)'
-        required: true
-        default: true
-        type: boolean
+          - dualcore
       ssh_menuconfig:
         description: '开启 tmate SSH 进行交互式 make menuconfig 选配'
         required: true
@@ -39,7 +32,17 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    name: Build ${{ matrix.profile }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        profile:
+          - g7615
+          - dualcore
+
+    if: ${{ inputs.build_profile == 'all' || inputs.build_profile == matrix.profile }}
 
     steps:
       - name: Checkout cloud-build repo
@@ -48,21 +51,24 @@ jobs:
       - name: Free up disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force || true
+          sudo apt-get clean
           df -h
 
       - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
           sudo apt-get update
-          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison \
-            build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
-            gcc-multilib g++-multilib gettext genisoimage git gperf haveged help2man intltool \
-            libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev \
-            libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev \
-            libreadline-dev libssl-dev libtool llvm lrzsz msmtp ninja-build p7zip p7zip-full \
-            patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync \
-            scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget \
-            xmlto xxd zlib1g-dev zstd
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
 
       - name: Clone fxfall/ZWRT
         run: |
@@ -71,11 +77,37 @@ jobs:
           echo "ZWRT_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           echo "ZWRT_BRANCH=$(git rev-parse --abbrev-ref HEAD)" >> "$GITHUB_ENV"
 
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: zwrt/dl
+          key: zwrt-dl-${{ matrix.profile }}-${{ hashFiles('configs/*.config', 'scripts/*.sh') }}
+          restore-keys: |
+            zwrt-dl-${{ matrix.profile }}-
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.ccache
+          key: zwrt-ccache-${{ matrix.profile }}-${{ hashFiles('configs/*.config') }}
+          restore-keys: |
+            zwrt-ccache-${{ matrix.profile }}-
+
+      - name: Cache Go build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            zwrt/tmp/go-build
+            zwrt/dl/go-mod-cache
+          key: zwrt-go-${{ matrix.profile }}-${{ hashFiles('configs/*.config') }}
+          restore-keys: |
+            zwrt-go-${{ matrix.profile }}-
+
       - name: Run DIY part 1 (feeds)
         run: |
           chmod +x scripts/diy-part1.sh
           cd zwrt
-          ENABLE_PASSWALL2="${{ inputs.enable_passwall2 }}" ../scripts/diy-part1.sh
+          ../scripts/diy-part1.sh
 
       - name: Update & install feeds
         working-directory: zwrt
@@ -83,74 +115,61 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Load base config & auto-match target device
-        run: |
-          cp configs/g7615.config zwrt/.config
-          cd zwrt
-
-          DEVICE="${{ inputs.device }}"
-          if [ "$DEVICE" = "all" ]; then
-            # 自动定位 ZWRT 目标平台并启用多机型全量编译
-            MATCH_FILE=$(grep -rli "define Device/.*g7615" target/linux/ | head -n 1 || true)
-            if [ -n "$MATCH_FILE" ]; then
-              TARGET_DIR=$(echo "$MATCH_FILE" | cut -d'/' -f3)
-              SUBTARGET=$(basename "$(dirname "$MATCH_FILE")")
-              echo "Building ALL devices for Target=${TARGET_DIR}, Subtarget=${SUBTARGET}"
-
-              sed -i '/^CONFIG_TARGET_/d' .config
-              {
-                echo "CONFIG_TARGET_${TARGET_DIR}=y"
-                if [ "$SUBTARGET" != "image" ] && [ -d "target/linux/${TARGET_DIR}/${SUBTARGET}" ]; then
-                  echo "CONFIG_TARGET_${TARGET_DIR}_${SUBTARGET}=y"
-                fi
-                echo "CONFIG_TARGET_MULTI_PROFILE=y"
-                echo "CONFIG_TARGET_ALL_PROFILES=y"
-              } >> .config
-            else
-              echo "::warning::未在 target/linux 中定位到 ZWRT 目标平台，请开启 ssh_menuconfig 手动选择。"
-            fi
-          elif [ "$DEVICE" != "custom" ]; then
-            # 自动从 target/linux 扫描匹配的平台与机型，避免上游目标名变动导致编译失败
-            MATCH_FILE=$(grep -rli "define Device/.*${DEVICE}" target/linux/ | head -n 1 || true)
-            if [ -n "$MATCH_FILE" ]; then
-              TARGET_DIR=$(echo "$MATCH_FILE" | cut -d'/' -f3)
-              DEVICE_NAME=$(grep -i "define Device/.*${DEVICE}" "$MATCH_FILE" | head -n 1 | sed -E 's/.*define Device\/([^[:space:]]+).*/\1/')
-              SUBTARGET=$(basename "$(dirname "$MATCH_FILE")")
-              echo "Matched Target=${TARGET_DIR}, Subtarget=${SUBTARGET}, Device=${DEVICE_NAME}"
-
-              # 清理旧的 TARGET 配置并写入匹配项
-              sed -i '/^CONFIG_TARGET_/d' .config
-              {
-                echo "CONFIG_TARGET_${TARGET_DIR}=y"
-                if [ "$SUBTARGET" != "image" ] && [ -d "target/linux/${TARGET_DIR}/${SUBTARGET}" ]; then
-                  echo "CONFIG_TARGET_${TARGET_DIR}_${SUBTARGET}=y"
-                  echo "CONFIG_TARGET_${TARGET_DIR}_${SUBTARGET}_DEVICE_${DEVICE_NAME}=y"
-                else
-                  echo "CONFIG_TARGET_${TARGET_DIR}_DEVICE_${DEVICE_NAME}=y"
-                fi
-              } >> .config
-            else
-              echo "::warning::未在 target/linux 中自动匹配到 ${DEVICE}，请检查 configs/g7615.config 或开启 ssh_menuconfig 手动选择。"
-            fi
-          fi
-
-          if [ "${{ inputs.enable_passwall2 }}" = "true" ]; then
-            cat << 'EOF' >> .config
-          CONFIG_PACKAGE_luci-app-passwall2=y
-          CONFIG_PACKAGE_luci-i18n-passwall2-zh-cn=y
-          CONFIG_PACKAGE_xray-core=y
-          CONFIG_PACKAGE_v2ray-geoip=y
-          CONFIG_PACKAGE_v2ray-geosite=y
-          EOF
-          fi
-
-          make defconfig
-
-      - name: Run DIY part 2 (custom settings)
+      - name: Run DIY part 2 (ponwrt-aligned patches & apps)
         run: |
           chmod +x scripts/diy-part2.sh
           cd zwrt
           ../scripts/diy-part2.sh
+
+      - name: Configure ${{ matrix.profile }}
+        run: |
+          cd zwrt
+          # 1. 基础应用配置（与 ponwrt 对齐）
+          cp ../configs/common.config .config
+
+          # 2. 自动定位 ZWRT 目标平台
+          MATCH_FILE=$(grep -rli "define Device/.*g7615" target/linux/ | head -n 1 || true)
+          if [ -z "$MATCH_FILE" ]; then
+            echo "::error::未在 target/linux 中定位到 ZWRT 目标平台"
+            exit 1
+          fi
+          TARGET_DIR=$(echo "$MATCH_FILE" | cut -d'/' -f3)
+          SUBTARGET=$(basename "$(dirname "$MATCH_FILE")")
+          echo "Detected Target=${TARGET_DIR}, Subtarget=${SUBTARGET}"
+
+          {
+            echo "CONFIG_TARGET_${TARGET_DIR}=y"
+            if [ "$SUBTARGET" != "image" ] && [ -d "target/linux/${TARGET_DIR}/${SUBTARGET}" ]; then
+              echo "CONFIG_TARGET_${TARGET_DIR}_${SUBTARGET}=y"
+              TARGET_PREFIX="CONFIG_TARGET_${TARGET_DIR}_${SUBTARGET}"
+            else
+              TARGET_PREFIX="CONFIG_TARGET_${TARGET_DIR}"
+            fi
+          } >> .config
+
+          if [ "${{ matrix.profile }}" = "g7615" ]; then
+            # G7615 V1 (ZX279132)：仅编 G7615 并开启整套 ARMv8 Crypto Extensions
+            G7615_DEV=$(grep -i "define Device/.*g7615" "$MATCH_FILE" | grep -vi "av5" | head -n 1 | sed -E 's/.*define Device\/([^[:space:]]+).*/\1/' || true)
+            if [ -z "$G7615_DEV" ]; then
+              G7615_DEV=$(grep -i "define Device/.*g7615" "$MATCH_FILE" | head -n 1 | sed -E 's/.*define Device\/([^[:space:]]+).*/\1/')
+            fi
+            echo "Selected G7615 device: ${G7615_DEV}"
+            echo "${TARGET_PREFIX}_DEVICE_${G7615_DEV}=y" >> .config
+            cat ../configs/g7615-crypto.config >> .config
+          else
+            # 其他双核机型 (ZX279133)：全量编译，保持默认内核加密配置（不强开 ARMv8 CE）
+            echo "CONFIG_TARGET_MULTI_PROFILE=y" >> .config
+            echo "CONFIG_TARGET_ALL_PROFILES=y" >> .config
+          fi
+
+          make defconfig
+
+      - name: Setup ccache
+        run: |
+          mkdir -p /home/runner/.ccache
+          ccache -M 5G
+          ccache -o compression=true
+          ccache -s || true
 
       - name: SSH connection for interactive make menuconfig
         if: ${{ inputs.ssh_menuconfig }}
@@ -161,39 +180,68 @@ jobs:
       - name: Download source packages
         working-directory: zwrt
         run: |
-          make download -j8
+          make download -j"$(nproc)"
           find dl -size -1024c -exec ls -l {} \;
           find dl -size -1024c -exec rm -f {} \;
 
-      - name: Compile firmware
+      - name: Compile ${{ matrix.profile }}
         working-directory: zwrt
+        env:
+          CCACHE_DIR: /home/runner/.ccache
         run: |
-          echo "Using $(nproc) threads to compile ZWRT..."
-          make -j$(nproc) || make -j1 V=s
+          echo "Using $(nproc) threads to compile ZWRT (${{ matrix.profile }})..."
+          make -j"$(nproc)" || make -j1 V=s
 
       - name: Organize output files
         run: |
           mkdir -p output
           find zwrt/bin/targets -type f \( -name "*.itb" -o -name "*.bin" -o -name "*.img*" -o -name "sha256sums" \) -exec cp {} output/ \;
-          cp zwrt/.config output/build.config
+          cp zwrt/.config "output/${{ matrix.profile }}.config"
           ls -lh output/
 
-      - name: Upload firmware to Actions Artifacts
+      - name: Upload ${{ matrix.profile }} artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ZWRT-${{ inputs.device }}-${{ env.ZWRT_COMMIT }}
+          name: zwrt-${{ matrix.profile }}
           path: output/
           retention-days: 14
 
-      - name: Create GitHub Release
-        if: ${{ inputs.upload_release }}
+  release:
+    name: Create GitHub Release
+    needs: build
+    if: ${{ inputs.upload_release }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+
+      - name: Flatten release files
+        run: |
+          mkdir -p final-release
+          for dir in release-files/*; do
+            profile=$(basename "$dir")
+            for f in "$dir"/*; do
+              base=$(basename "$f")
+              if [ "$base" = "sha256sums" ]; then
+                cp "$f" "final-release/${profile}-sha256sums"
+              else
+                cp "$f" "final-release/${base}"
+              fi
+            done
+          done
+          ls -lh final-release/
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: zwrt-${{ inputs.device }}-${{ env.ZWRT_COMMIT }}-${{ github.run_number }}
-          name: ZWRT ${{ inputs.device }} (${{ env.ZWRT_COMMIT }})
+          tag_name: zwrt-build-${{ github.run_number }}
+          name: ZWRT Build #${{ github.run_number }} (${{ inputs.build_profile }})
           body: |
-            - **Upstream**: `fxfall/ZWRT` (`${{ env.ZWRT_BRANCH }}` @ `${{ env.ZWRT_COMMIT }}`)
-            - **Device**: `${{ inputs.device }}`
-            - **PassWall2 + Xray**: `${{ inputs.enable_passwall2 }}`
-            - **Build Run**: #${{ github.run_number }}
-          files: output/*
+            - **Upstream**: `fxfall/ZWRT`
+            - **Profile**: `${{ inputs.build_profile }}`
+              - `g7615`: 开启整套 ARMv8 Crypto Extensions (AES/SHA CE)
+              - `dualcore`: 保持默认内核加密配置，全量编译双核机型
+            - **Apps**: 与 `derekxi2021/ponwrt` 云编译配置对齐（PassWall2 + Xray + Sing-box + Argon + 常用插件）
+          files: final-release/*

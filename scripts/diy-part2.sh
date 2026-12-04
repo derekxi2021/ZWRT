@@ -1,13 +1,84 @@
 #!/bin/bash
-# 在 feeds install 与 defconfig 之后执行，用于自定义默认配置
+# 在 feeds install 之后执行：复用 derekxi2021/ponwrt/diy.sh 的核心修补与定制逻辑
 
-set -e
+set -euo pipefail
 
-# 1. 修改默认后台 IP（如需修改为其他网段，取消注释并修改）
-# sed -i 's/192.168.1.1/192.168.2.1/g' package/base-files/files/bin/config_generate
+say() { echo ">>> $*"; }
+warn() { echo ">>> [警告] $*"; }
+die() { echo ">>> [ERROR] $*" >&2; exit 1; }
 
-# 2. 修改默认主机名
-sed -i 's/ImmortalWrt/ZWRT/g' package/base-files/files/bin/config_generate
+# 1. 去遮挡：删除 luci feed 自带的旧 passwall / passwall2
+say "Removing shadowed passwall copies from luci feed..."
+rm -rf feeds/luci/applications/luci-app-passwall2 feeds/luci/applications/luci-app-passwall
+rm -rf package/feeds/luci/luci-app-passwall2 package/feeds/luci/luci-app-passwall
 
-# 3. 修改默认时区为上海
-sed -i "s/'UTC'/'CST-8'\n\t\tset system.@system[-1].zonename='Asia\/Shanghai'/g" package/base-files/files/bin/config_generate
+# 2. 去遮挡：删除 packages feed 的旧 xray-core / sing-box / v2ray-geodata
+say "Removing shadowed xray-core, sing-box, v2ray-geodata from packages feed..."
+rm -rf feeds/packages/net/xray-core package/feeds/packages/xray-core
+rm -rf feeds/packages/net/sing-box package/feeds/packages/sing-box
+
+mapfile -t GEO_DATA_DIRS < <(find feeds package/feeds -name "v2ray-geodata" 2>/dev/null | grep -v "passwall_packages" || true)
+for d in "${GEO_DATA_DIRS[@]}"; do
+  [ -n "$d" ] && rm -rf "$d"
+done
+
+# 3. sing-box Go 编译内存保护（防止 GitHub Actions 内存打爆）
+SB_MK="feeds/passwall_packages/sing-box/Makefile"
+if [ -f "$SB_MK" ]; then
+  sed -i 's/PKG_BUILD_PARALLEL:=1/PKG_BUILD_PARALLEL:=0/' "$SB_MK"
+  sed -i 's/^GO_PKG_BUILD_VARS :=/GO_PKG_BUILD_VARS := GOGC=50 /' "$SB_MK" 2>/dev/null || true
+  say "sing-box Makefile patched."
+fi
+
+# 4. passwall2 dns-in 补丁 (tunnel -> dokodemo-door)
+UTIL_XRAY=$(find feeds/passwall2 -name "util_xray.lua" 2>/dev/null | head -1 || true)
+if [ -n "$UTIL_XRAY" ] && [ -f "$UTIL_XRAY" ]; then
+  DNSIN_TAGS=$(grep -nE "tag[[:space:]]*=[[:space:]]*[\"']dns-in[\"']" "$UTIL_XRAY" | cut -d: -f1 || true)
+  DNSIN_COUNT=$(printf '%s\n' "$DNSIN_TAGS" | grep -c . || true)
+  if [ "$DNSIN_COUNT" -eq 1 ]; then
+    DNSIN_LINE=$(printf '%s\n' "$DNSIN_TAGS" | head -n1)
+    if ! sed -n "1,${DNSIN_LINE}p" "$UTIL_XRAY" | grep -q "dokodemo-door"; then
+      start=$(( DNSIN_LINE - 8 ))
+      [ "$start" -lt 1 ] && start=1
+      patch_line=""
+      for ((n=DNSIN_LINE; n>=start; n--)); do
+        if sed -n "${n}p" "$UTIL_XRAY" | grep -qE 'protocol[[:space:]]*=[[:space:]]*["'"'"']tunnel["'"'"']'; then
+          patch_line=$n
+        fi
+      done
+      if [ -n "$patch_line" ]; then
+        sed -i "${patch_line}s/[\"']tunnel[\"']/\"dokodemo-door\"/" "$UTIL_XRAY"
+        say "passwall2 dns-in protocol patched at line ${patch_line}."
+      fi
+    fi
+  fi
+fi
+
+# 5. 重装 passwall2 与 passwall_packages feeds 并清理可能复活的旧包
+./scripts/feeds install -f -a -p passwall2
+./scripts/feeds install -f -a -p passwall_packages
+
+mapfile -t GEO_STRAGGLERS < <(find package/feeds -name "v2ray-geodata" 2>/dev/null | grep -v "passwall_packages" || true)
+for d in "${GEO_STRAGGLERS[@]}"; do
+  [ -n "$d" ] && rm -rf "$d"
+done
+rm -rf package/feeds/packages/xray-core package/feeds/packages/sing-box
+
+# 6. PassWall2 GOMEMLIMIT=100MiB（512MB 内存机型防 OOM）
+PW2_INIT=$(find feeds/passwall2 -path '*root/etc/init.d/passwall2' 2>/dev/null | head -1 || true)
+if [ -n "$PW2_INIT" ] && ! grep -q "GOMEMLIMIT" "$PW2_INIT"; then
+  sed -i '1a export GOMEMLIMIT=100MiB' "$PW2_INIT"
+  say "GOMEMLIMIT=100MiB added to $PW2_INIT"
+fi
+
+# 7. 集成温度监控插件 luci-app-temp-status
+if [ ! -d "package/luci-app-temp-status" ]; then
+  git clone --depth 1 https://github.com/gSpotx2f/luci-app-temp-status.git package/luci-app-temp-status
+  say "luci-app-temp-status cloned."
+fi
+
+# 8. 基础系统定制（主机名与上海时区）
+sed -i 's/ImmortalWrt/ZWRT/g' package/base-files/files/bin/config_generate 2>/dev/null || true
+sed -i "s/'UTC'/'CST-8'\n\t\tset system.@system[-1].zonename='Asia\/Shanghai'/g" package/base-files/files/bin/config_generate 2>/dev/null || true
+
+say "diy-part2.sh 执行完毕。"

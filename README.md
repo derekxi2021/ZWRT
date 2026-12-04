@@ -1,37 +1,32 @@
 # ZWRT 云编译仓库 (GitHub Actions)
 
-基于 [`fxfall/ZWRT`](https://github.com/fxfall/ZWRT) 的自动化云编译模板，默认针对 **中兴 G7615 V1** 优化，可选一键集成 **PassWall2 + Xray**。
+基于 [`fxfall/ZWRT`](https://github.com/fxfall/ZWRT) 的自动化云编译仓库，应用层与修补脚本对齐 `derekxi2021/ponwrt`（`jzhou-release.yml` + `diy.sh` + `release.config`）。
+
+## 核心特性
+
+* **双路矩阵编译（`g7615` + `dualcore`）**：
+  * **`g7615`（ZX279132 四核）**：自动开启整套 **ARMv8 Crypto Extensions**（`AES_ARM64_CE` / `SHA1/SHA2_ARM64_CE` 等，与 `an7583.config` 一致）。
+  * **`dualcore`（ZX279133 等双核机型）**：保持默认内核加密配置，自动全量编译所有双核机型。
+* **应用配置与 `ponwrt` 对齐**：
+  * 集成 `Openwrt-Passwall` 官方最新源的 **PassWall2 + Xray + Sing-box**、Argon 主题、DDNS、UPnP、ttyd、ZeroTier、WireGuard、CAKE、BBR、温度监控（`luci-app-temp-status`）等。
+  * 复用 `ponwrt/diy.sh` 的全部实战修补：去遮挡（`luci-app-passwall2` / `xray-core` / `sing-box` / `v2ray-geodata`）、`dns-in` 补丁、`GOMEMLIMIT=100MiB` 防 OOM、`sing-box` 编译内存保护。
+* **构建缓存加速**：内置 `dl`、`ccache`、`go-build` 三层 GitHub Actions 缓存。
 
 ## 目录结构
 
 ```text
 .
-├── .github/workflows/build-zwrt.yml  # GitHub Actions 编译工作流
-├── configs/g7615.config              # 基础软件包配置
+├── .github/workflows/build-zwrt.yml  # GitHub Actions 矩阵编译与 Release 工作流
+├── configs/
+│   ├── common.config                 # 通用应用与网络配置（对齐 ponwrt）
+│   └── g7615-crypto.config           # G7615 专属 ARMv8 Crypto Extensions 配置
 └── scripts/
-    ├── diy-part1.sh                  # feeds 源配置（默认添加 PassWall2）
-    └── diy-part2.sh                  # 固件自定义（主机名、时区、默认 IP 等）
+    ├── diy-part1.sh                  # 添加 PassWall2 feeds
+    └── diy-part2.sh                  # 对齐 ponwrt/diy.sh 的去遮挡与补丁脚本
 ```
 
 ## 使用方法
 
-1. 在 GitHub 上新建一个仓库（建议设为 Public 或 Private 均可），将本目录推送上去：
-   ```bash
-   git init
-   git add .
-   git commit -m "init zwrt cloud build"
-   git branch -M main
-   git remote add origin https://github.com/<你的用户名>/<仓库名>.git
-   git push -u origin main
-   ```
-2. 进入 GitHub 仓库的 **Actions** -> **Build ZWRT Firmware** -> 点击 **Run workflow**。
-3. 参数说明：
-   * `device`：默认 `g7615`（工作流会自动从上游 `target/linux/` 匹配对应机型配置；如果想完全使用自己的 `.config`，选 `custom`）。
-   * `enable_passwall2`：默认 `true`，自动拉取并勾选 `luci-app-passwall2` + `xray-core`。
-   * `ssh_menuconfig`：默认 `false`；设为 `true` 会在编译前通过 `tmate` 开启 SSH 会话，方便你远程执行 `cd zwrt && make menuconfig` 手动微调配置。
-   * `upload_release`：默认 `true`，编译完成后自动将固件（`.itb` / `.bin` / `sha256sums`）和最终 `.config` 发布到 Releases。
-
-## 注意事项
-
-* 目前上游 `fxfall/ZWRT` 针对 **G7615** 处于过渡阶段，编译产物可能仅包含 `initramfs.itb`（内存启动镜像），待上游开放 `sysupgrade.bin` 后会自动一并打包输出。
-* 刷机前请务必备份原厂固件及光校准/无线校准分区。
+进入 GitHub 仓库的 **Actions** -> **Build ZWRT Firmware** -> **Run workflow**：
+* `build_profile`：默认 `all`（同时编译 `g7615` 和 `dualcore` 并汇总发布到同一个 Release）；也可单独选 `g7615` 或 `dualcore`。
+* `ssh_menuconfig`：默认 `false`；如需手动 `make menuconfig` 调整，设为 `true` 即可通过 `tmate` SSH 接入。
