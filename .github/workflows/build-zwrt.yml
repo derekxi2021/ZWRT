@@ -135,9 +135,13 @@ jobs:
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y" >> .config
             cat ../configs/zx279132-crypto.config >> .config
           else
-            # ZX279133 (双核全机型)：全量编译，保持默认内核加密配置（不强开 ARMv8 CE）
+            # ZX279133 (双核光猫机型)：排除 sr1010 路由器与 zte_g7615，保持默认内核加密配置
             echo "CONFIG_TARGET_MULTI_PROFILE=y" >> .config
-            echo "CONFIG_TARGET_ALL_PROFILES=y" >> .config
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y" >> .config
+            for dev in $(grep -rh 'TARGET_DEVICES[[:space:]]*+=' target/linux/zte/image/ | sed -E 's/.*\+=[[:space:]]*//' | tr ' ' '\n' | grep -vE '^$|sr1010|zte_g7615' | sort -u); do
+              echo "Selected ZX279133 device: ${dev}"
+              echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${dev}=y" >> .config
+            done
           fi
 
           make defconfig
