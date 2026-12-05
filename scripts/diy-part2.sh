@@ -48,12 +48,13 @@ if [ -f "$RUST_MK" ]; then
   say "rust Makefile patched (download-ci-llvm=false)."
 fi
 
-# 3.6 修复 lucihttp 在新版 git/zstd 下打包 tar.zst 哈希不一致问题
-LUCIHTTP_MK="feeds/luci/contrib/package/lucihttp/Makefile"
-if [ -f "$LUCIHTTP_MK" ]; then
-  sed -i 's/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=skip/' "$LUCIHTTP_MK"
-  say "lucihttp Makefile patched (PKG_MIRROR_HASH=skip)."
-fi
+# 3.6 修复新版 git/zstd 打包 git 源码 tar.zst 时与 PKG_MIRROR_HASH 不一致的问题（如 lucihttp、csstidy 等）
+say "Skipping PKG_MIRROR_HASH for git-sourced packages to avoid tar.zst hash mismatch..."
+grep -rl 'PKG_SOURCE_PROTO:=git' feeds/ package/ 2>/dev/null | while read -r mk; do
+  if grep -q '^PKG_MIRROR_HASH:=' "$mk"; then
+    sed -i 's/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=skip/' "$mk"
+  fi
+done
 
 # 4. passwall2 dns-in 补丁 (tunnel -> dokodemo-door)
 UTIL_XRAY=$(find feeds/passwall2 -name "util_xray.lua" 2>/dev/null | head -1 || true)
