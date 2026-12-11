@@ -23,10 +23,11 @@ say "Removing shadowed passwall copies from luci feed..."
 rm -rf feeds/luci/applications/luci-app-passwall2 feeds/luci/applications/luci-app-passwall
 rm -rf package/feeds/luci/luci-app-passwall2 package/feeds/luci/luci-app-passwall
 
-# 2. 去遮挡：删除 packages feed 的旧 xray-core / sing-box / v2ray-geodata
-say "Removing shadowed xray-core, sing-box, v2ray-geodata from packages feed..."
+# 2. 去遮挡：删除 packages feed 的旧 xray-core / sing-box / geoview / v2ray-geodata
+say "Removing shadowed xray-core, sing-box, geoview, v2ray-geodata from packages feed..."
 rm -rf feeds/packages/net/xray-core package/feeds/packages/xray-core
 rm -rf feeds/packages/net/sing-box package/feeds/packages/sing-box
+rm -rf feeds/packages/net/geoview package/feeds/packages/geoview
 
 mapfile -t GEO_DATA_DIRS < <(find feeds package/feeds -name "v2ray-geodata" 2>/dev/null | grep -v "passwall_packages" || true)
 for d in "${GEO_DATA_DIRS[@]}"; do
@@ -88,7 +89,7 @@ mapfile -t GEO_STRAGGLERS < <(find package/feeds -name "v2ray-geodata" 2>/dev/nu
 for d in "${GEO_STRAGGLERS[@]}"; do
   [ -n "$d" ] && rm -rf "$d"
 done
-rm -rf package/feeds/packages/xray-core package/feeds/packages/sing-box
+rm -rf package/feeds/packages/xray-core package/feeds/packages/sing-box package/feeds/packages/geoview
 
 # 6. PassWall2 GOMEMLIMIT=100MiB（512MB 内存机型防 OOM）
 PW2_INIT=$(find feeds/passwall2 -path '*root/etc/init.d/passwall2' 2>/dev/null | head -1 || true)
