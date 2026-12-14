@@ -93,21 +93,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: zwrt/dl
-          key: zwrt-dl-v2-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}
+          key: zwrt-dl-v3-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}
           restore-keys: |
+            zwrt-dl-v3-${{ matrix.profile }}-
             zwrt-dl-v2-${{ matrix.profile }}-
-            zwrt-dl-${{ matrix.profile }}-
 
       - name: Cache ccache
         id: cache_ccache
         uses: actions/cache@v4
         with:
           path: /home/runner/.ccache
-          key: zwrt-ccache-v2-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}-${{ github.run_id }}
+          key: zwrt-ccache-v3-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}-${{ github.run_id }}
           restore-keys: |
-            zwrt-ccache-v2-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}-
+            zwrt-ccache-v3-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}-
+            zwrt-ccache-v3-${{ matrix.profile }}-
             zwrt-ccache-v2-${{ matrix.profile }}-
-            zwrt-ccache-${{ matrix.profile }}-
 
       - name: Cache Go build & module cache
         id: cache_go
@@ -116,10 +116,10 @@ jobs:
           path: |
             /home/runner/go-build
             /home/runner/go-mod-cache
-          key: zwrt-go-v2-${{ matrix.profile }}-${{ env.ZWRT_COMMIT }}-${{ steps.cache_hash.outputs.hash }}
+          key: zwrt-go-v3-${{ matrix.profile }}-${{ env.ZWRT_COMMIT }}-${{ steps.cache_hash.outputs.hash }}
           restore-keys: |
-            zwrt-go-v2-${{ matrix.profile }}-${{ env.ZWRT_COMMIT }}-
-            zwrt-go-v2-${{ matrix.profile }}-
+            zwrt-go-v3-${{ matrix.profile }}-${{ env.ZWRT_COMMIT }}-
+            zwrt-go-v3-${{ matrix.profile }}-
 
       - name: Log cache restore status
         run: |
@@ -173,7 +173,7 @@ jobs:
           echo "=== Key .config entries ==="
           grep -E "^CONFIG_TARGET_|^CONFIG_CCACHE|^CONFIG_PACKAGE_tailscale" .config | head -n 40
 
-      - name: Setup ccache
+      - name: Setup ccache & Go paths
         run: |
           mkdir -p "$CCACHE_DIR" "$GOCACHE" "$GOMODCACHE"
           ccache -M 8G
@@ -219,10 +219,14 @@ jobs:
         run: |
           t0=$(date +%s)
           echo "Using $(nproc) threads to compile ZWRT (${{ matrix.profile }})..."
+          # 清理可能残留的损坏 tailscale netlink 模块缓存，降低 zx279132 复现概率
+          rm -rf "$GOMODCACHE"/github.com/tailscale/netlink* build_dir/*/tailscale-* 2>/dev/null || true
+
           if ! make -j"$(nproc)" BUILD_LOG=1; then
-            echo ">>> Parallel build failed, checking Go/ccache env and running make -j1 V=s..."
+            echo ">>> Parallel build failed, collecting Go/tailscale diagnostics and running make -j1 V=s..."
             command -v go && go version || true
             go env 2>/dev/null || true
+            grep -rnE "GO_PKG|GOOS|GOARCH|netlink" feeds/packages/net/tailscale/ 2>/dev/null || true
             make -j1 V=s
           fi
           t1=$(date +%s)
