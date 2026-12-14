@@ -30,8 +30,6 @@ env:
   REPO_URL: https://github.com/fxfall/ZWRT.git
   TZ: Asia/Shanghai
   CCACHE_DIR: /home/runner/.ccache
-  GOMODCACHE: /home/runner/go-mod-cache
-  GOCACHE: /home/runner/go-build
 
 jobs:
   build:
@@ -93,33 +91,32 @@ jobs:
         uses: actions/cache@v4
         with:
           path: zwrt/dl
-          key: zwrt-dl-v3-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}
+          key: zwrt-dl-v4-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}
           restore-keys: |
+            zwrt-dl-v4-${{ matrix.profile }}-
             zwrt-dl-v3-${{ matrix.profile }}-
-            zwrt-dl-v2-${{ matrix.profile }}-
 
       - name: Cache ccache
         id: cache_ccache
         uses: actions/cache@v4
         with:
           path: /home/runner/.ccache
-          key: zwrt-ccache-v3-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}-${{ github.run_id }}
+          key: zwrt-ccache-v4-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}
           restore-keys: |
-            zwrt-ccache-v3-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}-
+            zwrt-ccache-v4-${{ matrix.profile }}-
             zwrt-ccache-v3-${{ matrix.profile }}-
-            zwrt-ccache-v2-${{ matrix.profile }}-
 
-      - name: Cache Go build & module cache
+      - name: Cache Go build & mod cache
         id: cache_go
         uses: actions/cache@v4
         with:
           path: |
-            /home/runner/go-build
-            /home/runner/go-mod-cache
-          key: zwrt-go-v3-${{ matrix.profile }}-${{ env.ZWRT_COMMIT }}-${{ steps.cache_hash.outputs.hash }}
+            zwrt/tmp/go-build
+            zwrt/dl/go-mod-cache
+          key: zwrt-go-v4-${{ matrix.profile }}-${{ env.ZWRT_COMMIT }}-${{ steps.cache_hash.outputs.hash }}
           restore-keys: |
-            zwrt-go-v3-${{ matrix.profile }}-${{ env.ZWRT_COMMIT }}-
-            zwrt-go-v3-${{ matrix.profile }}-
+            zwrt-go-v4-${{ matrix.profile }}-${{ env.ZWRT_COMMIT }}-
+            zwrt-go-v4-${{ matrix.profile }}-
 
       - name: Log cache restore status
         run: |
@@ -127,7 +124,7 @@ jobs:
           echo "  dl cache-hit     : ${{ steps.cache_dl.outputs.cache-hit }}"
           echo "  ccache cache-hit : ${{ steps.cache_ccache.outputs.cache-hit }}"
           echo "  go cache-hit     : ${{ steps.cache_go.outputs.cache-hit }}"
-          du -sh "$CCACHE_DIR" "$GOCACHE" "$GOMODCACHE" zwrt/dl 2>/dev/null || true
+          du -sh "$CCACHE_DIR" zwrt/dl zwrt/tmp/go-build zwrt/dl/go-mod-cache 2>/dev/null || true
 
       - name: Run DIY part 1 (feeds)
         run: |
@@ -170,12 +167,22 @@ jobs:
           fi
 
           make defconfig
+
+          # 确保 CONFIG_CCACHE 与 CONFIG_CCACHE_DIR 生效（若 make defconfig 未自动保留则补写后再 defconfig 一次）
+          if ! grep -q '^CONFIG_CCACHE=y' .config; then
+            echo "CONFIG_CCACHE=y" >> .config
+          fi
+          if ! grep -q '^CONFIG_CCACHE_DIR="/home/runner/.ccache"' .config; then
+            echo 'CONFIG_CCACHE_DIR="/home/runner/.ccache"' >> .config
+          fi
+          make defconfig
+
           echo "=== Key .config entries ==="
           grep -E "^CONFIG_TARGET_|^CONFIG_CCACHE|^CONFIG_PACKAGE_tailscale" .config | head -n 40
 
-      - name: Setup ccache & Go paths
+      - name: Setup ccache
         run: |
-          mkdir -p "$CCACHE_DIR" "$GOCACHE" "$GOMODCACHE"
+          mkdir -p "$CCACHE_DIR" zwrt/tmp/go-build zwrt/dl/go-mod-cache
           ccache -M 8G
           ccache -o compression=true
           ccache -o max_files=0 || true
@@ -219,8 +226,7 @@ jobs:
         run: |
           t0=$(date +%s)
           echo "Using $(nproc) threads to compile ZWRT (${{ matrix.profile }})..."
-          # 清理可能残留的损坏 tailscale netlink 模块缓存，降低 zx279132 复现概率
-          rm -rf "$GOMODCACHE"/github.com/tailscale/netlink* build_dir/*/tailscale-* 2>/dev/null || true
+          rm -rf dl/go-mod-cache/github.com/tailscale/netlink* build_dir/*/tailscale-* 2>/dev/null || true
 
           if ! make -j"$(nproc)" BUILD_LOG=1; then
             echo ">>> Parallel build failed, collecting Go/tailscale diagnostics and running make -j1 V=s..."
@@ -243,7 +249,7 @@ jobs:
           echo "================ UNCACHEABLE CALLS BREAKDOWN ==============="
           echo "$CCACHE_DUMP" | awk '/Uncacheable calls:/{flag=1; print; next} flag && /^[[:space:]]+[A-Za-z]/{print; next} flag && !/^[[:space:]]+/{exit}' || true
           echo "================ DIRECTORY & DISK USAGE ===================="
-          du -sh "$CCACHE_DIR" "$GOCACHE" "$GOMODCACHE" zwrt zwrt/dl zwrt/build_dir zwrt/staging_dir 2>/dev/null || true
+          du -sh "$CCACHE_DIR" zwrt/tmp/go-build zwrt/dl/go-mod-cache zwrt zwrt/dl zwrt/build_dir zwrt/staging_dir 2>/dev/null || true
           df -h /
 
           TOOLS_S=${TOOLS_ELAPSED:-0}
