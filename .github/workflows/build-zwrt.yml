@@ -29,6 +29,7 @@ permissions:
 env:
   REPO_URL: https://github.com/fxfall/ZWRT.git
   TZ: Asia/Shanghai
+  CCACHE_DIR: /home/runner/.ccache
 
 jobs:
   build:
@@ -48,7 +49,8 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get clean
-          df -h
+          echo ">>> Disk space after cleanup:"
+          df -h /
 
       - name: Install build dependencies
         env:
@@ -72,32 +74,52 @@ jobs:
           cd zwrt
           echo "ZWRT_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           echo "ZWRT_BRANCH=$(git rev-parse --abbrev-ref HEAD)" >> "$GITHUB_ENV"
+          echo ">>> ZWRT commit: $(git rev-parse HEAD) ($(git rev-parse --abbrev-ref HEAD))"
 
-      - name: Cache downloads
-        uses: actions/cache@v4
+      - name: Compute cache key hash
+        id: cache_hash
+        run: |
+          sha256sum configs/*.config scripts/*.sh 2>/dev/null \
+            | sha256sum | awk '{print $1}' > /tmp/zwrt_cfg_hash.txt
+          echo "hash=$(cat /tmp/zwrt_cfg_hash.txt)" >> "$GITHUB_OUTPUT"
+          echo ">>> Config/scripts hash: $(cat /tmp/zwrt_cfg_hash.txt)"
+
+      - name: Restore downloads cache
+        id: cache_dl
+        uses: actions/cache/restore@v4
         with:
           path: zwrt/dl
-          key: zwrt-dl-${{ matrix.profile }}-${{ hashFiles('configs/*.config', 'scripts/*.sh') }}
+          key: zwrt-dl-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}
           restore-keys: |
             zwrt-dl-${{ matrix.profile }}-
 
-      - name: Cache ccache
-        uses: actions/cache@v4
+      - name: Restore ccache
+        id: cache_ccache
+        uses: actions/cache/restore@v4
         with:
           path: /home/runner/.ccache
-          key: zwrt-ccache-${{ matrix.profile }}-${{ hashFiles('configs/*.config') }}
+          key: zwrt-ccache-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}
           restore-keys: |
             zwrt-ccache-${{ matrix.profile }}-
 
-      - name: Cache Go build cache
+      - name: Restore Go build cache
+        id: cache_go
         uses: actions/cache@v4
         with:
           path: |
             zwrt/tmp/go-build
             zwrt/dl/go-mod-cache
-          key: zwrt-go-${{ matrix.profile }}-${{ hashFiles('configs/*.config') }}
+          key: zwrt-go-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}
           restore-keys: |
             zwrt-go-${{ matrix.profile }}-
+
+      - name: Log cache restore status
+        run: |
+          echo ">>> Cache restore status (${{ matrix.profile }}):"
+          echo "  dl cache-hit     : ${{ steps.cache_dl.outputs.cache-hit }}"
+          echo "  ccache cache-hit : ${{ steps.cache_ccache.outputs.cache-hit }}"
+          echo "  go cache-hit     : ${{ steps.cache_go.outputs.cache-hit }}"
+          du -sh "$CCACHE_DIR" zwrt/dl zwrt/tmp/go-build zwrt/dl/go-mod-cache 2>/dev/null || true
 
       - name: Run DIY part 1 (feeds)
         run: |
@@ -148,10 +170,15 @@ jobs:
 
       - name: Setup ccache
         run: |
-          mkdir -p /home/runner/.ccache
-          ccache -M 5G
+          mkdir -p "$CCACHE_DIR"
+          ccache -M 8G
           ccache -o compression=true
-          ccache -s || true
+          ccache -o max_files=0 || true
+          echo ">>> Restored ccache stats (before zeroing):"
+          ccache -sv || ccache -s || true
+          ccache -z || true
+          echo ">>> ccache stats after zeroing for current run:"
+          ccache -sv || ccache -s || true
 
       - name: SSH connection for interactive make menuconfig
         if: ${{ inputs.ssh_menuconfig }}
@@ -162,17 +189,64 @@ jobs:
       - name: Download source packages
         working-directory: zwrt
         run: |
+          t0=$(date +%s)
           make download -j"$(nproc)"
           find dl -size -1024c -exec ls -l {} \;
           find dl -size -1024c -exec rm -f {} \;
+          t1=$(date +%s)
+          echo ">>> make download elapsed: $((t1 - t0))s"
+
+      - name: Build tools and toolchain
+        working-directory: zwrt
+        run: |
+          t0=$(date +%s)
+          make tools/install -j"$(nproc)" BUILD_LOG=1
+          t1=$(date +%s)
+          make toolchain/install -j"$(nproc)" BUILD_LOG=1
+          t2=$(date +%s)
+          echo ">>> tools/install elapsed    : $((t1 - t0))s"
+          echo ">>> toolchain/install elapsed: $((t2 - t1))s"
 
       - name: Compile ${{ matrix.profile }}
         working-directory: zwrt
-        env:
-          CCACHE_DIR: /home/runner/.ccache
         run: |
+          t0=$(date +%s)
           echo "Using $(nproc) threads to compile ZWRT (${{ matrix.profile }})..."
-          make -j"$(nproc)" || make -j1 V=s
+          make -j"$(nproc)" BUILD_LOG=1 || make -j1 V=s
+          t1=$(date +%s)
+          echo ">>> target/packages build elapsed: $((t1 - t0))s"
+
+      - name: Show ccache stats & build summary
+        if: always()
+        run: |
+          echo "================ CCACHE STATS (CURRENT RUN) ================"
+          ccache -sv || ccache -s || true
+          echo "================ DIRECTORY & DISK USAGE ===================="
+          du -sh "$CCACHE_DIR" zwrt zwrt/dl zwrt/build_dir zwrt/staging_dir 2>/dev/null || true
+          df -h /
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/.ccache
+          key: zwrt-ccache-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}-${{ github.run_id }}
+
+      - name: Save downloads cache
+        if: always() && steps.cache_dl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: zwrt/dl
+          key: zwrt-dl-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}
+
+      - name: Save Go build cache
+        if: always() && steps.cache_go.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            zwrt/tmp/go-build
+            zwrt/dl/go-mod-cache
+          key: zwrt-go-${{ matrix.profile }}-${{ steps.cache_hash.outputs.hash }}
 
       - name: Organize output files
         run: |
