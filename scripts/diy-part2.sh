@@ -114,4 +114,21 @@ fi
 sed -i 's/ImmortalWrt/ZWRT/g' package/base-files/files/bin/config_generate 2>/dev/null || true
 sed -i "s/'UTC'/'CST-8'\n\t\tset system.@system[-1].zonename='Asia\/Shanghai'/g" package/base-files/files/bin/config_generate 2>/dev/null || true
 
+# 9. 清理可能残缺的 tailscale/netlink 模块缓存并打印 Go / tailscale 诊断信息
+say "Cleaning potentially corrupted tailscale/netlink module cache..."
+rm -rf dl/go-mod-cache/github.com/tailscale/netlink* \
+       /home/runner/go-mod-cache/github.com/tailscale/netlink* \
+       build_dir/*/tailscale-* \
+       staging_dir/target-*/pkginfo/tailscale* 2>/dev/null || true
+
+if command -v go >/dev/null 2>&1; then
+  say "Go version: $(go version)"
+  say "Go env: GOOS=$(go env GOOS 2>/dev/null || true) GOARCH=$(go env GOARCH 2>/dev/null || true) GOMODCACHE=$(go env GOMODCACHE 2>/dev/null || true)"
+fi
+
+if [ -f feeds/packages/net/tailscale/Makefile ]; then
+  say "Tailscale Makefile key lines:"
+  grep -nE "PKG_VERSION|GO_PKG|GOOS|GOARCH|netlink" feeds/packages/net/tailscale/Makefile || true
+fi
+
 say "diy-part2.sh 执行完毕。"
