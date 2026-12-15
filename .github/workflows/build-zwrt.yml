@@ -182,14 +182,17 @@ jobs:
 
       - name: Setup ccache
         run: |
-          mkdir -p "$CCACHE_DIR" zwrt/tmp/go-build zwrt/dl/go-mod-cache
+          mkdir -p "$CCACHE_DIR"
           ccache -M 8G
           ccache -o compression=true
           ccache -o max_files=0 || true
+          ccache -o compiler_check="%compiler% -dumpfullversion"
           echo ">>> Restored ccache stats (before zeroing):"
           ccache -sv || ccache -s || true
           ccache -z || true
-
+          echo ">>> ccache stats after zeroing for current run:"
+          ccache -sv || ccache -s || true
+    
       - name: SSH connection for interactive make menuconfig
         if: ${{ inputs.ssh_menuconfig }}
         uses: mxschmitt/action-tmate@v3
