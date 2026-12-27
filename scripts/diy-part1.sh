@@ -9,3 +9,9 @@ fi
 if ! grep -q "passwall2" feeds.conf.default; then
   echo "src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git" >> feeds.conf.default
 fi
+if ! grep -q '^src-git gecoosac ' feeds.conf.default; then
+  echo 'src-git gecoosac https://github.com/laipeng668/luci-app-gecoosac.git' >> feeds.conf.default
+fi
+if ! grep -q '^src-git zmesh ' feeds.conf.default; then
+  echo 'src-git zmesh https://github.com/fxfall/zmesh.git' >> feeds.conf.default
+fi
