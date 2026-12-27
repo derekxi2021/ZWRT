@@ -131,10 +131,10 @@ if [ -f feeds/packages/net/tailscale/Makefile ]; then
   grep -nE "PKG_VERSION|GO_PKG|GOOS|GOARCH|netlink" feeds/packages/net/tailscale/Makefile || true
 fi
 
-# feed 安装断言 + zmesh 默认关（LuCI 手动开）
+# gecoosac feed 断言 + zmesh 默认关（ZWRT 核心自带 package/fxfall/zmesh，LuCI 手动开）
 [ -f package/feeds/gecoosac/luci-app-gecoosac/Makefile ] || { echo "ERROR: gecoosac feed not installed"; exit 1; }
-[ -f package/feeds/zmesh/luci-app-zmesh/Makefile ] || { echo "ERROR: zmesh feed not installed"; exit 1; }
-sed -i "s/option enabled '1'/option enabled '0'/" feeds/zmesh/zmesh/files/zmesh.config
-grep -q "option enabled '0'" feeds/zmesh/zmesh/files/zmesh.config || { echo "ERROR: zmesh default-off patch failed"; exit 1; }
+[ -f package/fxfall/zmesh/luci-app-zmesh/Makefile ] || { echo "ERROR: core zmesh not found"; exit 1; }
+sed -i "s/option enabled '1'/option enabled '0'/" package/fxfall/zmesh/zmesh/files/zmesh.config
+grep -q "option enabled '1'" package/fxfall/zmesh/zmesh/files/zmesh.config && { echo "ERROR: zmesh default-off patch failed"; exit 1; }
 
 say "diy-part2.sh 执行完毕。"
